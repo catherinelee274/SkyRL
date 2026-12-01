@@ -624,11 +624,6 @@ def ppo_policy_loss(
     # A binding clip on a positive advantage means ratio > 1 + eps_clip_high; on a negative one, ratio < 1 - eps_clip_low.
     clip_high_ratio = masked_mean((is_clipped & (advantages > 0)).float(), loss_mask).mean().detach().item()
     clip_low_ratio = masked_mean((is_clipped & (advantages < 0)).float(), loss_mask).mean().detach().item()
-    # Policy drift since rollout: k3 estimator of KL(old || new) and the mean absolute deviation of the ratio from 1.
-    with torch.no_grad():
-        log_ratio = (log_probs - old_log_probs).float().clamp(-20.0, 20.0)
-        approx_kl = masked_mean(log_ratio.exp() - 1 - log_ratio, loss_mask).mean().item()
-        ratio_abs_dev = masked_mean((ratio.float() - 1).abs(), loss_mask).mean().item()
     clip_pg_losses1 = loss
     if config.policy_loss_type == "dual_clip":
         pg_losses3 = -advantages * config.clip_ratio_c
@@ -639,8 +634,6 @@ def ppo_policy_loss(
         "clip_ratio": clip_ratio,
         "clip_high_ratio": clip_high_ratio,
         "clip_low_ratio": clip_low_ratio,
-        "approx_kl": approx_kl,
-        "ratio_abs_dev": ratio_abs_dev,
     }
 
     # apply off policy correction

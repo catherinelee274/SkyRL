@@ -103,9 +103,6 @@ def test_policy_loss_clip_ratio_by_side(policy_loss_type):
     assert loss_metrics["clip_high_ratio"] == pytest.approx(0.25)
     assert loss_metrics["clip_low_ratio"] == pytest.approx(0.25)
     assert loss_metrics["clip_ratio"] == pytest.approx(0.5)
-    ratio = torch.tensor([1.5, 0.5, 0.5, 1.5])
-    assert loss_metrics["approx_kl"] == pytest.approx((ratio - 1 - ratio.log()).mean().item(), rel=1e-5)
-    assert loss_metrics["ratio_abs_dev"] == pytest.approx(0.5, rel=1e-5)
 
 
 def test_policy_loss_cispo():
