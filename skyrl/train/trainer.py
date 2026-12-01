@@ -1658,7 +1658,11 @@ class RayPPOTrainer:
         # ADAPO: log the clip bound used for this step, then adapt it for the next iteration.
         if self.adapo_controller is not None:
             self.all_metrics["policy/adapo_eps_clip_high"] = self.adapo_controller.eps_clip_high
-            self.adapo_controller.update(policy_status["policy_entropy"])
+            entropy = policy_status.get("policy_entropy")
+            if entropy is not None:
+                self.adapo_controller.update(entropy)
+            else:
+                logger.warning("ADAPO is enabled but the policy metrics have no `policy_entropy`. Skipping update.")
             self.all_metrics["policy/adapo_target_entropy"] = self.adapo_controller.target_entropy
 
         self.dispatch.empty_cache()
@@ -1885,7 +1889,9 @@ class RayPPOTrainer:
                 self.adapo_controller.load_state_dict(trainer_state["adapo"])
                 logger.info(f"Restored ADAPO controller state: {trainer_state['adapo']}")
             else:
-                logger.warning("ADAPO is enabled but the checkpoint has no ADAPO state. Starting from the initial config.")
+                logger.warning(
+                    "ADAPO is enabled but the checkpoint has no ADAPO state. Starting from the initial config."
+                )
 
         # 2. Load dataloader state if available
         if io.exists(dataloader_state_path):

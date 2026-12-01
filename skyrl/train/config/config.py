@@ -1220,6 +1220,9 @@ class ADAPOConfig(BaseConfig):
     first training step, as in the paper."""
 
     def __post_init__(self):
+        if self.eps_clip_high_min <= 0.0:
+            # Updates are multiplicative, so a bound of 0 could pin ``eps_clip_high`` at 0 for good.
+            raise ValueError(f"adapo.eps_clip_high_min must be > 0, got {self.eps_clip_high_min}")
         if not self.eps_clip_high_min <= self.eps_clip_high_init <= self.eps_clip_high_max:
             raise ValueError(
                 "adapo requires eps_clip_high_min <= eps_clip_high_init <= eps_clip_high_max, got "

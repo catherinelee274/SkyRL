@@ -11,7 +11,11 @@ import pytest
 import torch
 
 from skyrl.backends.skyrl_train.training_batch import TrainingInputBatch
-from skyrl.backends.skyrl_train.utils.ppo_utils import ADAPOController
+from skyrl.backends.skyrl_train.utils.ppo_utils import (
+    ADAPOController,
+    PolicyLossRegistry,
+    ppo_policy_loss,
+)
 from skyrl.train.config import ADAPOConfig
 from skyrl.train.trainer import RayPPOTrainer
 from skyrl.train.utils.utils import validate_cfg
@@ -49,6 +53,25 @@ def test_adapo_unchanged_at_target():
     assert controller.eps_clip_high == pytest.approx(0.28)
 
 
+def test_adapo_update_stores_tensor_entropy_as_float():
+    controller = ADAPOController(ADAPOConfig(enabled=True))
+    controller.update(torch.tensor(1.5))
+    assert type(controller.target_entropy) is float
+    assert controller.target_entropy == 1.5
+
+
+@pytest.mark.parametrize("bad_entropy", [float("nan"), float("inf")])
+def test_adapo_skips_non_finite_entropy(bad_entropy):
+    controller = ADAPOController(ADAPOConfig(enabled=True))
+    controller.update(bad_entropy)
+    assert controller.target_entropy is None
+
+    controller.update(1.0)
+    controller.update(bad_entropy)
+    assert controller.target_entropy == 1.0
+    assert controller.eps_clip_high == pytest.approx(0.28)
+
+
 def test_adapo_state_dict_round_trip():
     controller = ADAPOController(ADAPOConfig(enabled=True))
     controller.update(1.0)
@@ -63,6 +86,7 @@ def test_adapo_state_dict_round_trip():
 @pytest.mark.parametrize(
     "kwargs",
     [
+        {"eps_clip_high_min": 0.0},
         {"eps_clip_high_init": 0.1},
         {"eps_clip_high_init": 0.4},
         {"eps_clip_high_min": 0.3, "eps_clip_high_max": 0.25},
@@ -76,12 +100,39 @@ def test_adapo_config_validation(kwargs):
         ADAPOConfig(enabled=True, **kwargs)
 
 
-def test_adapo_rejects_losses_without_eps_clip_high():
+def _validatable_config():
+    """`example_dummy_config` leaves batch sizes and the model path unset for full validation."""
     cfg = example_dummy_config()
+    cfg.trainer.policy_mini_batch_size = cfg.trainer.train_batch_size
+    cfg.trainer.micro_forward_batch_size_per_gpu = cfg.trainer.micro_train_batch_size_per_gpu
+    cfg.trainer.policy.model.path = "Qwen/Qwen2.5-0.5B-Instruct"
+    return cfg
+
+
+def test_adapo_rejects_losses_without_eps_clip_high():
+    cfg = _validatable_config()
     cfg.trainer.algorithm.adapo.enabled = True
     cfg.trainer.algorithm.policy_loss_type = "cispo"
     with pytest.raises(ValueError, match="adapo"):
         validate_cfg(cfg)
+
+
+def test_adapo_accepts_losses_with_eps_clip_high():
+    cfg = _validatable_config()
+    cfg.trainer.algorithm.adapo.enabled = True
+    cfg.trainer.algorithm.policy_loss_type = "dual_clip"
+    validate_cfg(cfg)
+
+
+def test_adapo_allows_custom_policy_losses():
+    PolicyLossRegistry.register("adapo_test_custom_loss", ppo_policy_loss)
+    try:
+        cfg = _validatable_config()
+        cfg.trainer.algorithm.adapo.enabled = True
+        cfg.trainer.algorithm.policy_loss_type = "adapo_test_custom_loss"
+        validate_cfg(cfg)
+    finally:
+        PolicyLossRegistry.unregister("adapo_test_custom_loss")
 
 
 def _make_trainer(cfg) -> RayPPOTrainer:
@@ -110,6 +161,8 @@ def _adapo_trainer(ckpt_path: str = None, resume_mode: str = "none") -> RayPPOTr
 def _training_batch() -> TrainingInputBatch:
     data = TrainingInputBatch(
         {
+            "sequences": torch.ones(4, 5, dtype=torch.long),
+            "attention_mask": torch.ones(4, 5),
             "advantages": torch.randn(4, 3),
             "loss_mask": torch.ones(4, 3),
             "response_mask": torch.ones(4, 3),
@@ -136,6 +189,20 @@ def test_trainer_sends_adapo_eps_clip_high_and_updates_it():
     assert trainer.all_metrics["policy/adapo_eps_clip_high"] == pytest.approx(0.28)
     # Entropy 0.5 is below the target of 1.0, so the next step uses a larger clip bound.
     assert trainer.adapo_controller.eps_clip_high == pytest.approx(0.28 * 1.05)
+
+
+def test_trainer_skips_adapo_update_without_entropy_metric():
+    trainer = _adapo_trainer()
+    trainer.dispatch = MagicMock()
+    trainer.dispatch.stage_data.return_value = [["chunk_ref"]]
+    trainer.dispatch.forward_backward_from_staged.return_value = SimpleNamespace(metrics={"policy_loss": 0.1})
+    trainer.dispatch.optim_step.return_value = None
+
+    with patch.object(trainer, "_normalize_advantages", side_effect=lambda data, *args: data):
+        trainer.train_critic_and_policy(_training_batch())
+
+    assert trainer.adapo_controller.eps_clip_high == pytest.approx(0.28)
+    assert trainer.all_metrics["policy/adapo_target_entropy"] == 1.0
 
 
 def test_trainer_checkpoint_round_trips_adapo_state(tmp_path):
